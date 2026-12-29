@@ -1,11 +1,12 @@
-﻿import { Reorder } from "motion/react";
+import { Effects, Preview } from "./choices";
+import { Reorder } from "motion/react";
 import Papa from "papaparse";
 import { Categories } from "./categories";
 import type { Category } from "../lib/engine";
 import { Music2, ImagePlus, ArrowLeft, Trash2, Pencil } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { Q } from "../lib/seed";
-import { types, cards, tiles, wheel, questionPoints } from "../lib/shared";
+import { types, tiles, questionPoints } from "../lib/shared";
 import type { Send } from "./page";
 const formats: Record<string, string> = {
   Ljud: "audio/mpeg,audio/wav,audio/mp4",
@@ -887,21 +888,23 @@ export function Setup({
                   .map((x) => x.name)
                   .filter((c) => c.toLowerCase().includes(search.toLowerCase()))
                   .map((c) => (
-                    <button
-                      key={c}
-                      className={categories.includes(c) ? "gold" : ""}
-                      onClick={() =>
-                        select(
-                          categories.includes(c)
-                            ? categories.filter((x) => x !== c)
-                            : [...categories, c],
-                        )
-                      }
-                    >
-                      {categories.includes(c) &&
-                        categories.indexOf(c) + 1 + ". "}
-                      {c} ({playable.filter((x) => x.c === c).length})
-                    </button>
+                    <div className="categorychoice" key={c}>
+                      <button
+                        className={categories.includes(c) ? "gold" : ""}
+                        onClick={() =>
+                          select(
+                            categories.includes(c)
+                              ? categories.filter((x) => x !== c)
+                              : [...categories, c],
+                          )
+                        }
+                      >
+                        {categories.includes(c) &&
+                          categories.indexOf(c) + 1 + ". "}
+                        {c} ({playable.filter((x) => x.c === c).length})
+                      </button>
+                      <Preview name={c} bank={bank} playable={playable} />
+                    </div>
                   ))}
               </div>
             </section>
@@ -1031,32 +1034,12 @@ export function Setup({
               </label>
             </>
           )}
-          {!cfg.classic &&
-            [cards, tiles, wheel].map((group, i) => (
-              <details key={i}>
-                <summary>
-                  {["Tillåtna kort", "Specialrutor", "Kaoshjulets utfall"][i]}
-                </summary>
-                <div className="gridset">
-                  {group.map((x) => (
-                    <button
-                      key={x}
-                      className={cfg.excluded.includes(x) ? "" : "gold"}
-                      onClick={() =>
-                        set({
-                          ...cfg,
-                          excluded: cfg.excluded.includes(x)
-                            ? cfg.excluded.filter((y) => y !== x)
-                            : [...cfg.excluded, x],
-                        })
-                      }
-                    >
-                      {x}
-                    </button>
-                  ))}
-                </div>
-              </details>
-            ))}
+          {!cfg.classic && (
+            <Effects
+              excluded={cfg.excluded}
+              change={(excluded) => set({ ...cfg, excluded })}
+            />
+          )}
         </>
       )}
       {step === 4 && (

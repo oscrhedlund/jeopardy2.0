@@ -1,4 +1,11 @@
-﻿"use client";
+"use client";
+import {
+  FinalPicker,
+  FinalStage,
+  FinalControl,
+  PrizeList,
+  Locks,
+} from "./finale";
 import { CardHand } from "./hand";
 import { useEffect, useState, useRef } from "react";
 import {
@@ -179,7 +186,11 @@ export default function Page() {
       });
       status(true);
       if (r.error) {
-        if (action === "buzz" && r.error.startsWith("Spelvyn")) return false;
+        if (
+          action === "startAwards" ||
+          (action === "buzz" && r.error.startsWith("Spelvyn"))
+        )
+          return false;
         err(r.error);
         setTimeout(() => err(""), 3500);
         return false;
@@ -258,6 +269,20 @@ export default function Page() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [path]);
   const g = d?.g;
+  useEffect(() => {
+    if (
+      g?.phase !== "finalResult" ||
+      g.paused ||
+      !["/tv", "/admin/game"].includes(path)
+    )
+      return;
+    const tick = () => {
+      if (Date.now() + offset.current >= g.deadline) void send("startAwards");
+    };
+    const timer = setInterval(tick, 400);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [g?.phase, g?.deadline, g?.paused, path]);
   if (!d || !g)
     return (
       <main className="center">
@@ -372,6 +397,7 @@ export default function Page() {
               <summary>
                 {x.name} • {x.used.length} frågor
               </summary>
+              <PrizeList g={x} />
               <Scores g={x} />
               {x.players.map((p) => {
                 const m = x.metrics?.[p.id],
@@ -432,7 +458,7 @@ export default function Page() {
         />
       ) : path === "/admin/game" && active ? (
         <fieldset disabled={pending} style={{ display: "contents" }}>
-          <Console d={d} send={send} left={left} />
+          <Console d={d} send={send} left={left} spinning={now < g.spinUntil} />
         </fieldset>
       ) : (
         <Menu active={active} />
@@ -637,6 +663,93 @@ function Clip({
     </div>
   );
 }
+function StartWheel({ g }: { g: Game }) {
+  const step = 360 / g.players.length;
+  const index = g.players.findIndex((x) => x.id === g.chooserId);
+  return (
+    <div style={{ textAlign: "center" }}>
+      <h2>Vem väljer första kategorin?</h2>
+      <div style={{ color: "#ffc438" }}>▼</div>
+      <motion.div
+        initial={{ rotate: 0 }}
+        animate={{ rotate: 1800 - index * step }}
+        transition={{ duration: 3.85, ease: [0.15, 0.65, 0.25, 1] }}
+        style={{
+          width: "min(52vh,75vw)",
+          aspectRatio: 1,
+          margin: "auto",
+          borderRadius: "50%",
+          position: "relative",
+          border: "5px solid white",
+          background:
+            "conic-gradient(from " +
+            -step / 2 +
+            "deg, " +
+            g.players
+              .map(
+                (_, i) =>
+                  colors[i % colors.length] +
+                  " " +
+                  i * step +
+                  "deg " +
+                  (i + 1) * step +
+                  "deg",
+              )
+              .join(",") +
+            ")",
+        }}
+      >
+        {g.players.map((x, i) => (
+          <b
+            key={x.id}
+            style={{
+              position: "absolute",
+              left: "62%",
+              top: "50%",
+              width: "35%",
+              transformOrigin: "-34.2857% 50%",
+              transform: "translateY(-50%) rotate(" + (i * step - 90) + "deg)",
+              color: "#101932",
+              fontSize: "min(2.2vh,3vw)",
+              whiteSpace: "nowrap",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+            }}
+          >
+            {x.name}
+          </b>
+        ))}
+      </motion.div>
+    </div>
+  );
+}
+function DoubleForm({ g, send }: { g: Game; send: Send }) {
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        send("doubleBet", String(new FormData(e.currentTarget).get("points")));
+      }}
+    >
+      <label>
+        Insats (1–{g.doubleLimit} poäng)
+        <input
+          required
+          type="number"
+          inputMode="numeric"
+          name="points"
+          min={1}
+          max={g.doubleLimit}
+          defaultValue={g.doubleLimit}
+        />
+      </label>
+      <p>Vid fel svar dras hela insatsen. Du kan hamna på minus.</p>
+      <button className="gold" type="submit">
+        Satsa
+      </button>
+    </form>
+  );
+}
 function TV({ g, left, now }: { g: Game; left: number; now: number }) {
   const [qr, setQR] = useState({ qr: "", url: "" }),
     [on, enable] = useState(false);
@@ -734,6 +847,14 @@ function TV({ g, left, now }: { g: Game; left: number; now: number }) {
           </div>
           <Scores g={g} />
         </div>
+      ) : phase === "board" && now < g.spinUntil ? (
+        <StartWheel g={g} />
+      ) : phase === "doubleBet" ? (
+        <section>
+          <h1>Dubbeln!</h1>
+          <h2>{winner?.name} väljer insats</h2>
+          <p>{q.c}</p>
+        </section>
       ) : phase === "board" ? (
         <>
           <h2>
@@ -741,7 +862,7 @@ function TV({ g, left, now }: { g: Game; left: number; now: number }) {
               (c) =>
                 g.notice.endsWith("• " + c) && <CardIcon key={c} name={c} />,
             )}
-            {g.notice || (g.chooser && g.chooser + " väljer fråga")}
+            {g.notice} {g.chooser && g.chooser + " väljer kategori"}
           </h2>
           <Board g={g} />
         </>
@@ -773,6 +894,17 @@ function TV({ g, left, now }: { g: Game; left: number; now: number }) {
           >
             {g.notice}
           </motion.h2>
+        </div>
+      ) : g.final && !["finished", "final"].includes(phase) ? (
+        <div className="presentation">
+          {phase === "awards" &&
+            g.prizes?.[g.prizeIndex]?.ids.map((id) => (
+              <Avatar
+                key={id}
+                n={g.players.find((p) => p.id === id)?.av ?? 0}
+              />
+            ))}
+          <FinalStage g={g} left={left} />
         </div>
       ) : ["finished", "awards"].includes(phase) ? (
         <div>
@@ -834,6 +966,11 @@ function TV({ g, left, now }: { g: Game; left: number; now: number }) {
                   <h1>
                     {q.a} {q.unit}
                   </h1>
+                  <p>
+                    {g.doubleStake > 0 &&
+                      (phase === "right" ? "+" : "−") + g.doubleStake + " p • "}
+                    {g.chooser} väljer kategori
+                  </p>
                   <p>{g.roast}</p>
                 </>
               )}
@@ -841,7 +978,11 @@ function TV({ g, left, now }: { g: Game; left: number; now: number }) {
           ) : (
             <>
               <strong>
-                {q?.c}　{q?.v} p
+                {q?.c}　
+                {phase === "doubleAnswer"
+                  ? "Dubbeln • " + winner?.name + " satsar " + g.doubleStake
+                  : q?.v}{" "}
+                p
               </strong>
               <h1>
                 {phase === "preview"
@@ -850,6 +991,15 @@ function TV({ g, left, now }: { g: Game; left: number; now: number }) {
                     ? "Satsa i hemlighet"
                     : q?.q}
               </h1>
+              {phase === "final" && (
+                <>
+                  <Locks g={g} />
+                  <b>{left} s</b>
+                  {q.type === "Flerval" && (
+                    <p>{q.options?.split("|").join(" · ")}</p>
+                  )}
+                </>
+              )}
               {q?.type === "Karta" && (
                 <MapQuiz
                   correct={phase === "solution" ? q.a : undefined}
@@ -926,24 +1076,6 @@ function TV({ g, left, now }: { g: Game; left: number; now: number }) {
                   {g.notice}
                 </motion.h3>
               )}
-              {winner && phase === "reveal" && (
-                <h2>
-                  <Avatar n={winner.av} /> {winner.name}{" "}
-                  {Object.values(g.answers).map(
-                    (x) =>
-                      x.text +
-                      " • " +
-                      x.strategy +
-                      " " +
-                      x.bet +
-                      " • " +
-                      (x.ok ? "Rätt" : "Fel") +
-                      " • " +
-                      x.change +
-                      " p",
-                  )}
-                </h2>
-              )}
               {phase === "solution" && (
                 <>
                   <h2>
@@ -991,7 +1123,10 @@ function TV({ g, left, now }: { g: Game; left: number; now: number }) {
           )}
         </motion.section>
       )}
-      {phase !== "lobby" && <Scores g={g} />}
+      {phase !== "lobby" &&
+        (!g.final || ["finished", "podium"].includes(phase)) && (
+          <Scores g={g} />
+        )}
     </main>
   );
 }
@@ -1095,15 +1230,20 @@ function Phone({
     !g.teams ||
     !g.captains ||
     g.players.find((y) => y.team === me.team)?.id === me.id;
+  const late =
+    g.buzzWindow &&
+    ["answering", "choose"].includes(ph) &&
+    now <= g.buzzWindow.until &&
+    now >= g.buzzWindow.opened + me.delay * 1000;
   const active =
     (!g.forced || g.forced === me.id) &&
     me.id !== g.buddy &&
     captain &&
-    ph === "open" &&
-    left > 0 &&
+    (ph === "open" || !!late) &&
+    (left > 0 || !!late) &&
     !g.out.includes(me.id) &&
     !me.locked &&
-    (q.type === "Reaktion" || now >= g.open + me.delay * 1000) &&
+    (late || q.type === "Reaktion" || now >= g.open + me.delay * 1000) &&
     (q.type !== "Duell" || g.duel.includes(me.id));
   const sendAnswer = (v: string) =>
     send(ph === "vote" ? "vote" : "answer", v, {
@@ -1124,15 +1264,39 @@ function Phone({
       </div>
       {g.paused ? (
         <h1>Paus</h1>
+      ) : g.final && !["bet", "final"].includes(ph) ? (
+        <FinalStage g={g} left={left} />
+      ) : ph === "doubleBet" || ph === "doubleAnswer" ? (
+        <>
+          <h1>Dubbeln!</h1>
+          {ph === "doubleBet" ? (
+            me.id === g.winner ? (
+              <DoubleForm g={g} send={send} />
+            ) : (
+              <p>{g.chooser} väljer insats</p>
+            )
+          ) : (
+            <>
+              <b>
+                {g.chooser} svarar för {g.doubleStake} poäng
+              </b>
+              <h2>{q.q}</h2>
+            </>
+          )}
+        </>
       ) : (
         <>
           <h3>
             {ph === "lobby"
               ? "Du är med!"
               : ph === "board"
-                ? "Välj fråga på TV:n"
+                ? now < g.spinUntil
+                  ? "Hjulet snurrar…"
+                  : g.chooser + " väljer kategori"
                 : ["bet", "stake"].includes(ph)
-                  ? "Hemlig satsning"
+                  ? ph === "bet"
+                    ? q.c + " · Hemlig satsning"
+                    : "Hemlig satsning"
                   : q?.q || "Gör dig redo"}
           </h3>
           {g.deadline > 0 && <strong>{left} s</strong>}
@@ -1182,7 +1346,15 @@ function Phone({
                   ? !!r?.vote
                   : !!r?.text
             ) ? (
-              <h2>Inskickat!</h2>
+              <h2>
+                {ph === "bet"
+                  ? "🔒 Insats låst"
+                  : ph === "final"
+                    ? "🔒 Svar låst"
+                    : "Inskickat!"}
+              </h2>
+            ) : g.final && left === 0 ? (
+              <h2>Tiden är ute</h2>
             ) : (
               <div className="stack">
                 {ph === "bet" && (
@@ -1268,7 +1440,11 @@ function Phone({
                       onChange={(e) => write(e.target.value)}
                     />
                     <button className="gold" onClick={() => sendAnswer(answer)}>
-                      Skicka
+                      {ph === "bet"
+                        ? "Lås insats"
+                        : ph === "final"
+                          ? "Lås svar"
+                          : "Skicka"}
                     </button>
                   </>
                 )}
@@ -1282,11 +1458,12 @@ function Phone({
               onPointerDown={() => {
                 if (active) {
                   navigator.vibrate?.(35);
-                  send("buzz");
+                  send("buzz", "", late ? { turn: g.buzzWindow?.turn } : {});
                 }
               }}
               onClick={(e) => {
-                if (e.detail === 0) send("buzz");
+                if (e.detail === 0)
+                  send("buzz", "", late ? { turn: g.buzzWindow?.turn } : {});
               }}
             >
               {g.out.includes(me.id)
@@ -1295,23 +1472,25 @@ function Phone({
                   ? "Kapten buzzar"
                   : me.locked
                     ? "Låst"
-                    : ph === "answering"
-                      ? g.winner === me.id
-                        ? "Du var först!"
-                        : "För sent"
-                      : active
-                        ? now >= g.open
-                          ? "TRYCK!"
-                          : "Vänta…"
-                        : ph === "right"
-                          ? "Rätt!"
-                          : ph === "solution"
-                            ? q.a
-                            : "Väntar"}
+                    : late
+                      ? "TRYCK!"
+                      : ph === "answering"
+                        ? g.winner === me.id
+                          ? "Du var först!"
+                          : "För sent"
+                        : active
+                          ? now >= g.open
+                            ? "TRYCK!"
+                            : "Vänta…"
+                          : ph === "right"
+                            ? "Rätt!"
+                            : ph === "solution"
+                              ? q.a
+                              : "Väntar"}
             </button>
           )}
           {me.shield && <b>{me.shield}</b>}
-          {!g.classic && (
+          {!g.classic && !g.final && (
             <CardHand g={g} me={me} now={now} send={send} error={error} />
           )}
         </>
@@ -1319,14 +1498,23 @@ function Phone({
     </main>
   );
 }
-function Console({ d, send, left }: { d: State; send: Send; left: number }) {
+function Console({
+  d,
+  send,
+  left,
+  spinning,
+}: {
+  spinning: boolean;
+  d: State;
+  send: Send;
+  left: number;
+}) {
   const g = d.g,
     ph = g.phase,
     q = g.board[g.index],
     winner = g.players.find((x) => x.id === g.winner);
   const [panel, show] = useState(""),
     [target, aim] = useState(""),
-    [f, final] = useState(""),
     [other, second] = useState("");
   const t = g.players.find((x) => x.id === target);
   const btn = (a: string, label: string, v = "", style = "", data = {}) => (
@@ -1344,24 +1532,6 @@ function Console({ d, send, left }: { d: State; send: Send; left: number }) {
       ))}
     </select>
   );
-  const awards = [
-    ["Kvällens besserwisser", "right"],
-    ["Självförtroende utan täckning", "wrong"],
-    ["Kvällens orm", "played"],
-    ["Ekonomisk katastrof", "lost"],
-    ["Kvällens hasardspelare", "stake"],
-    ["Slagpåsen", "hit"],
-    ["Eftertänksam", "slow"],
-    ["Kvällens sabotör", "sabotage"],
-    ["Lyxfällan", "decline"],
-    ["Kvällens möbel", "idle"],
-    ["Det tysta geniet", "quiet"],
-    ["Årets comeback", "comeback"],
-    ["Kvällens mest konsekventa förlorare", "percentage"],
-    ["Kvällens största chansning", "stake"],
-    ["Snabbast i väst", "best"],
-    ["Kvällens vinnare", "score"],
-  ] as const;
   return (
     <main className="console">
       <div className="bar">
@@ -1385,7 +1555,7 @@ function Console({ d, send, left }: { d: State; send: Send; left: number }) {
           <Undo2 />
           Ångra
         </button>
-        <button onClick={() => send("qrToggle")}>
+        <button disabled={g.final} onClick={() => send("qrToggle")}>
           {g.showQR ? "Dölj QR" : "Visa QR"}
         </button>
         <button onClick={() => show("Regi")}>Regi</button>
@@ -1400,21 +1570,31 @@ function Console({ d, send, left }: { d: State; send: Send; left: number }) {
       )}
       <div className="desk">
         <section>
-          <Board
-            g={g}
-            select={
-              ph === "board"
-                ? (i) =>
-                    send("select", "", {
-                      display: true,
-                      index: i,
-                      target,
-                      duel: [target, other],
-                    })
-                : undefined
-            }
-          />
-          {!g.classic && (
+          {g.final ? (
+            <>
+              <h2>{q.c}</h2>
+              <p>{q.q}</p>
+              {["guess", "reveal"].includes(ph) && (
+                <FinalStage g={g} left={left} />
+              )}
+            </>
+          ) : (
+            <Board
+              g={g}
+              select={
+                ph === "board" && !spinning
+                  ? (i) =>
+                      send("select", "", {
+                        display: true,
+                        index: i,
+                        target,
+                        duel: [target, other],
+                      })
+                  : undefined
+              }
+            />
+          )}
+          {!g.classic && !g.final && (
             <>
               {players(target, aim)}
               {players(other, second)}
@@ -1425,6 +1605,8 @@ function Console({ d, send, left }: { d: State; send: Send; left: number }) {
         <section className="active">
           {g.paused ? (
             <h1>Paus</h1>
+          ) : g.final ? (
+            <FinalControl g={g} left={left} send={send} />
           ) : ph === "lobby" ? (
             <>
               <h1>Lobby</h1>
@@ -1448,15 +1630,25 @@ function Console({ d, send, left }: { d: State; send: Send; left: number }) {
               {g.teams && btn("shuffle", "Slumpa lag")}
               {btn("board", "Starta spelet", "", "gold")}
             </>
+          ) : ph === "doubleBet" ? (
+            <>
+              <h1>Dubbeln!</h1>
+              <p>{winner?.name} satsar i mobilen eller här.</p>
+              <DoubleForm g={g} send={send} />
+            </>
+          ) : ph === "board" && spinning ? (
+            <h2>Hjulet snurrar…</h2>
           ) : ph === "board" ? (
             <>
-              <h1>Välj en ruta</h1>
-              <p>{g.notice || g.chooser}</p>
+              <h1>{g.chooser} väljer kategori</h1>
+              <p>{g.notice}</p>
               {g.wheelDuel.length > 0 && <b>Välj buzzerfråga till duellen</b>}
               {!g.classic && <p>Jackpott　{g.pot} p</p>}
-              {!g.classic && btn("wheel", "Snurra kaoshjulet")}
+              {!g.classic &&
+                g.allowedWheel.length > 0 &&
+                btn("wheel", "Snurra kaoshjulet")}
               {g.round < g.rounds && btn("round", "Nästa omgång")}
-              <button onClick={() => show("Final")}>Final & priser</button>
+              <button onClick={() => show("Final")}>Starta final</button>
             </>
           ) : ph === "awards" || ph === "wheel" ? (
             <>
@@ -1467,12 +1659,13 @@ function Console({ d, send, left }: { d: State; send: Send; left: number }) {
                   "Avgör skatt (" + Object.keys(g.wheelVotes).length + ")",
                 )}
               {!g.final && btn("board", "Spelplan")}
-              <button onClick={() => show("Final")}>Priser</button>
+              <button onClick={() => show("Final")}>Starta final</button>
             </>
           ) : (
             <>
               <b>
-                {q.c} • {q.v} p • {q.type}
+                {q.c} • {g.doubleStake ? "Dubbeln • " + g.doubleStake : q.v} p •{" "}
+                {q.type}
               </b>
               <h2>{q.q}</h2>
               <strong>{q.a}</strong>
@@ -1533,7 +1726,7 @@ function Console({ d, send, left }: { d: State; send: Send; left: number }) {
                   .map((x) =>
                     btn("simulate", x.name + " buzz", "", "", { target: x.id }),
                   )}
-              {ph === "answering" && winner && (
+              {(ph === "answering" || ph === "doubleAnswer") && winner && (
                 <>
                   <h2>
                     <Avatar n={winner.av} />
@@ -1561,25 +1754,18 @@ function Console({ d, send, left }: { d: State; send: Send; left: number }) {
                     {g.players.find((x) => x.id === id)?.name} • {r.text}
                   </button>
                 ))}
-              {["review", "right", "wrong", "shown", "locked"].includes(ph) &&
+              {["review", "shown", "locked"].includes(ph) &&
                 btn(
                   "reveal",
                   g.final ? "Börja avslöja" : "Visa facit",
                   "",
                   "gold",
                 )}
-              {ph === "bet" && btn("ask", "Visa finalfråga")}
-              {ph === "reveal" &&
-                (g.order.length ? (
-                  btn("next", "Avslöja nästa")
-                ) : (
-                  <button onClick={() => show("Final")}>Priser</button>
-                ))}
               {!g.final &&
                 btn(
                   "end",
                   ph === "solution" || ph === "right" || ph === "wrong"
-                    ? "Avsluta fråga"
+                    ? "Visa brädet"
                     : "Hoppa över",
                   "",
                   "",
@@ -1591,32 +1777,44 @@ function Console({ d, send, left }: { d: State; send: Send; left: number }) {
           <Scores
             g={g}
             present={d.present}
-            select={(x) => {
-              aim(x.id);
-              show("Spelare");
-            }}
+            select={
+              g.final
+                ? undefined
+                : (x) => {
+                    aim(x.id);
+                    show("Spelare");
+                  }
+            }
           />
         </section>
       </div>
       <div className="bar">
-        {!g.final && ph !== "board" && (
-          <button
-            onClick={() => {
-              if (
-                !["answering", "open", "review", "preview", "shown"].includes(
-                  ph,
-                ) ||
-                confirm("Avbryta frågan och gå till spelplanen?")
-              )
-                send("board");
-            }}
-          >
-            Spelplan
-          </button>
-        )}
+        {!g.final &&
+          ![
+            "board",
+            "right",
+            "wrong",
+            "solution",
+            "lobby",
+            "doubleBet",
+            "doubleAnswer",
+          ].includes(ph) && (
+            <button
+              onClick={() => {
+                if (
+                  !["answering", "open", "review", "preview", "shown"].includes(
+                    ph,
+                  ) ||
+                  confirm("Avbryta frågan och gå till spelplanen?")
+                )
+                  send("board");
+              }}
+            >
+              Spelplan
+            </button>
+          )}
         <button onClick={() => show("Ljud")}>Soundboard</button>
-        {btn("hidden", g.hidden ? "Visa poäng" : "Dölj poäng")}
-        <button onClick={() => show("Final")}>Final</button>
+        {!g.final && btn("hidden", g.hidden ? "Visa poäng" : "Dölj poäng")}
       </div>
       {panel && (
         <div className="drawer">
@@ -1700,70 +1898,12 @@ function Console({ d, send, left }: { d: State; send: Send; left: number }) {
               </button>
             </>
           ) : panel === "Final" ? (
-            <>
-              <select value={f} onChange={(e) => final(e.target.value)}>
-                <option value="">Finalfråga</option>
-                {d.bank
-                  .filter((x) => x.type === "Buzzer" && !x.off)
-                  .map((x) => (
-                    <option key={x.id} value={x.id}>
-                      {x.q}
-                    </option>
-                  ))}
-              </select>
-              <button
-                disabled={!f}
-                onClick={() => {
-                  send("final", f);
-                  show("");
-                }}
-              >
-                Starta final
-              </button>
-              <h3>Prisutdelning</h3>
-              <p>
-                Välj en spelare för manuell utdelning eller använd förslagen
-                nedan.
-              </p>
-              {players(target, aim)}
-              {t &&
-                btn(
-                  "awards",
-                  "Publikens favorit • " + t.name,
-                  "Publikens favorit",
-                  "",
-                  { target: t.id },
-                )}
-              {t && (
-                <details>
-                  <summary>Ge valfritt pris till {t.name}</summary>
-                  {awards.map(([name]) =>
-                    btn("awards", name, name, "", { target: t.id }),
-                  )}
-                </details>
-              )}
-              {awards.map(([name, stat]) => {
-                const x = g.players
-                  .filter((x) => x[stat] > 0)
-                  .sort((a, b) =>
-                    stat === "best" ? a.best - b.best : b[stat] - a[stat],
-                  )[0];
-                return (
-                  x &&
-                  x[stat] > 0 &&
-                  btn(
-                    "awards",
-                    name + " • " + x.name,
-                    name +
-                      " • " +
-                      x[stat] +
-                      (["best", "slow"].includes(stat) ? " ms" : ""),
-                    "",
-                    { target: x.id },
-                  )
-                );
-              })}
-            </>
+            <FinalPicker
+              bank={d.bank}
+              g={g}
+              send={send}
+              close={() => show("")}
+            />
           ) : (
             <>
               <button

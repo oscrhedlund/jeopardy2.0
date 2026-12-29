@@ -1,7 +1,8 @@
-﻿import { test } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
+import { prizes } from "../lib/finale";
 import { run, fresh, view } from "../lib/engine";
-function game() {
+function game(randomDouble = false) {
   const d = fresh();
   const cmd = (action: string, data: Record<string, unknown> = {}, key = "") =>
     run(d, { action, turn: d.g.turn, rev: d.rev, ...data }, !key, key);
@@ -17,8 +18,54 @@ function game() {
   });
   for (let i = 0; i < 15; i++) cmd("join", { av: i, value: "P" + i }, "k" + i);
   cmd("board");
+  if (!randomDouble) d.g.doubleIndex = 1;
   return { cmd, d };
 }
+test("Hjulet väljer deltagare, rätt flyttar turen och fel behåller den", () => {
+  for (const ok of [true, false]) {
+    const { cmd, d } = game(true);
+    const first = d.g.chooserId;
+    assert.ok(d.g.players.some((x) => x.id === first));
+    assert.ok([0, 1].includes(d.g.doubleIndex));
+    assert.equal(view(d, false, "").g.doubleIndex, -1);
+    const i = d.g.players.findIndex((x) => x.id !== first);
+    const index = 1 - d.g.doubleIndex;
+    cmd("select", { index, display: true });
+    cmd("buzz", {}, "k" + i);
+    cmd("judge", { ok });
+    assert.equal(view(d, false, "").g.board[index].a, d.g.board[index].a);
+    cmd("end");
+    assert.equal(d.g.chooserId, ok ? d.g.players[i].id : first);
+  }
+});
+test("Dubbeln döljer frågan, låser insatsen och ger exakt vinst eller förlust", () => {
+  for (const score of [-200, 0, 350, 500, 1300])
+    for (const ok of [true, false]) {
+      const { cmd, d } = game();
+      const i = d.g.players.findIndex((x) => x.id === d.g.chooserId);
+      d.g.players[i].score = score;
+      d.g.negative = false;
+      d.g.penalty = false;
+      d.g.bonus = 2;
+      cmd("select", { index: 1, display: true });
+      const max = Math.max(500, score);
+      assert.equal(view(d, false, "k" + i).g.board[1].q, undefined);
+      assert.throws(() =>
+        cmd("doubleBet", { value: 100 }, "k" + ((i + 1) % 15)),
+      );
+      for (const value of [0, -1, 1.5, max + 1])
+        assert.throws(() => cmd("doubleBet", { value }, "k" + i));
+      cmd("doubleBet", { value: max }, "k" + i);
+      assert.throws(() => cmd("doubleBet", { value: 1 }, "k" + i));
+      assert.throws(() => cmd("buzz", {}, "k0"));
+      assert.equal(view(d, false, "").g.board[1].a, "");
+      cmd("judge", { ok });
+      assert.equal(d.g.players[i].score, score + (ok ? max : -max));
+      cmd("end");
+      assert.equal(d.g.doubleIndex, -1);
+      assert.equal(d.g.chooserId, d.g.players[i].id);
+    }
+});
 test("ensam buzzvinnare, bedömning, ångra och paus", () => {
   const { cmd, d } = game();
   cmd("select", { index: 0 });
@@ -49,15 +96,77 @@ test("privata kort, försvar, hjul och historik", () => {
   cmd("finish");
   assert.equal(d.history.length, 1);
 });
+test("En andra buzz inom 500 ms påverkar bara statistiken", () => {
+  const { d, cmd } = game();
+  cmd("select", { index: 0, display: true });
+  const turn = d.g.turn;
+  run(d, { action: "buzz", turn }, false, "k1", d.g.open + 50);
+  const until = d.g.buzzWindow!.until;
+  assert.throws(() => run(d, { action: "buzz", turn }, false, "k1", until));
+  assert.throws(() => run(d, { action: "buzz", turn }, false, "k2", until + 1));
+  run(d, { action: "buzz", turn }, false, "k2", until);
+  assert.equal(d.g.players[2].secondBuzz, 1);
+  assert.equal(d.g.winner, d.g.players[1].id);
+  assert.throws(() => run(d, { action: "buzz", turn }, false, "k3", until));
+});
+test("Priser har unika mottagare, delad seger och prioritet", () => {
+  const { d } = game();
+  const ps = d.g.players;
+  ps[0].score = ps[1].score = 900;
+  ps[0].secondBuzz = 6;
+  ps[2].secondBuzz = 3;
+  ps[2].wagerLoss = 900;
+  ps[3].wagerLoss = 580;
+  ps[4].wrong = 10;
+  ps[4].buzz = 1;
+  ps[4].best = 220;
+  ps[5].comeback = 1200;
+  const list = prizes(d.g);
+  assert.deepEqual(
+    list.map((x) => x.name),
+    ["P0 & P1", "P2", "P3", "P4", "P5"],
+  );
+  assert.match(list[2].reason, /580/);
+  d.g.players = ps.slice(0, 3);
+  assert.equal(prizes(d.g).length, 2);
+});
 test("final", () => {
   const { cmd, d } = game();
-  cmd("final", { value: "s1" });
+  assert.throws(() => cmd("final", { value: "s1" }));
+  const question = d.bank.find(
+    (x) => x.type === "Buzzer" && x.c !== d.g.board[0].c,
+  )!;
+  cmd("final", { value: question.id });
+  cmd("startBets");
+  assert.equal(view(d, false, "").g.board[d.g.index].q, undefined);
   cmd("answer", { value: "100", strategy: "Galningen" }, "k0");
+  assert.throws(() => cmd("ask"));
+  d.g.deadline = 1;
   cmd("ask");
-  cmd("answer", { value: d.bank[1].a }, "k0");
+  cmd("answer", { value: question.a }, "k0");
+  assert.throws(() => cmd("review"));
+  d.g.deadline = 1;
   cmd("review");
   cmd("reveal");
-  for (let i = 0; i < 15; i++) cmd("next");
+  assert.throws(() => cmd("finalResult"));
+  for (const p of d.g.players) {
+    cmd("showGuess", { target: p.id });
+    const shown = view(d, false, "").g.answers[p.id];
+    assert.equal(shown.bet, undefined);
+    assert.equal("ok" in shown, false);
+    cmd("showBet");
+    assert.equal(view(d, false, "").g.answers[p.id].bet, d.g.answers[p.id].bet);
+    assert.throws(() => cmd("showGuess", { target: p.id }));
+  }
+  assert.equal(d.g.players[0].score, 0);
+  cmd("finalResult");
+  assert.throws(() => cmd("finalResult"));
+  assert.throws(() => cmd("startAwards"));
+  d.g.deadline = 1;
+  cmd("startAwards");
+  assert.equal(d.g.prizes[0].name, "P0");
+  cmd("nextPrize");
+  assert.equal(d.g.phase, "podium");
   assert.equal(d.g.players[0].score, 200);
 });
 test("kopior och bibliotek hålls isär", () => {
@@ -71,7 +180,11 @@ test("kopior och bibliotek hålls isär", () => {
 });
 test("hemlig final och cirkulär parasit", () => {
   const { cmd, d } = game();
-  cmd("final", { value: "s0" });
+  cmd("final", {
+    value: d.bank.find((x) => x.type === "Buzzer" && x.c !== d.g.board[0].c)!
+      .id,
+  });
+  cmd("startBets");
   cmd(
     "answer",
     { value: "100", strategy: "Parasiten", target: d.g.players[1].id },
@@ -86,8 +199,10 @@ test("hemlig final och cirkulär parasit", () => {
     ),
   );
   cmd("answer", { value: "100", strategy: "Klassikern" }, "k1");
+  d.g.deadline = 1;
   cmd("ask");
-  cmd("answer", { value: d.bank[0].a }, "k1");
+  cmd("answer", { value: d.g.board[d.g.index].a }, "k1");
+  d.g.deadline = 1;
   cmd("review");
   cmd("reveal");
   assert.equal(d.g.answers[d.g.players[0].id].ok, true);
@@ -143,8 +258,9 @@ test("identitet följer med till ny telefon", () => {
 });
 test("pris, slut och följande spel", () => {
   const { cmd, d } = game();
-  cmd("awards", { target: d.g.players[0].id, value: "Favorit" });
-  assert.equal(d.g.phase, "awards");
+  assert.throws(() =>
+    cmd("awards", { target: d.g.players[0].id, value: "Favorit" }),
+  );
   cmd("finish");
   assert.equal(d.history.length, 1);
   cmd("new", {
@@ -179,6 +295,17 @@ test("kartfråga bedöms av servern och ingen kan svara efter tiden", () => {
   cmd("reveal");
   assert.equal(d.g.players[1].score, 100);
   assert.equal(d.g.players[0].score, -100);
+});
+test("Kaoshjulet respekterar valda och avstängda utfall även vid automatisk snurr", () => {
+  for (const enabled of [true, false]) {
+    const { d, cmd } = game();
+    d.g.allowedWheel = enabled ? ["Alla får 200"] : [];
+    d.g.frequency = 1;
+    cmd("select", { index: 0, display: true });
+    cmd("end");
+    assert.equal(d.g.phase, enabled ? "wheel" : "board");
+    assert.equal(d.g.players[0].score, enabled ? 200 : 0);
+  }
 });
 test("alla specialrutor kan öppnas och avslutas", () => {
   for (const effect of [
@@ -415,6 +542,7 @@ test("Klassiskt läge utan kort, ruteffekter eller hjul", () => {
   assert.equal(d.g.frequency, 0);
   cmd("board");
   assert.throws(() => cmd("wheel"));
+  d.g.doubleIndex = -1;
   cmd("select", { index: 0, display: true });
   assert.equal(d.g.phase, "open");
   assert.equal(d.g.deadline - d.g.open, 20000);

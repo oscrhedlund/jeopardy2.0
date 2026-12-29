@@ -1,11 +1,14 @@
-﻿import { randomInt } from "node:crypto";
+import { randomInt } from "node:crypto";
 import { line } from "./comments";
 import { coordinates, km } from "./geo";
 import { seed, type Q, types } from "./seed";
 import { z } from "zod";
 import { cards, wheel, tiles, questionPoints } from "./shared";
 import { rules, targets } from "./card-rules";
+import { eligibleFinal, prizes, type Prize } from "./finale";
 export type P = {
+  secondBuzz?: number;
+  wagerLoss?: number;
   id: string;
   name: string;
   av: number;
@@ -53,6 +56,18 @@ export const initial = () => ({
   id: "",
   name: "",
   phase: "idle",
+  buzzWindow: null as null | {
+    turn: string;
+    opened: number;
+    until: number;
+    first: string;
+    second?: string;
+  },
+  prizes: [] as Prize[],
+  prizeIndex: 0,
+  revealed: [] as string[],
+  betsLocked: [] as string[],
+  answersLocked: [] as string[],
   players: [] as P[],
   board: [] as Q[],
   used: [] as string[],
@@ -112,6 +127,11 @@ export const initial = () => ({
   size: 30,
   delay: 0,
   chooser: "",
+  chooserId: "",
+  spinUntil: 0,
+  doubleIndex: -1,
+  doubleStake: 0,
+  doubleLimit: 0,
   approval: false,
   requests: [] as {
     owner: string;
@@ -334,9 +354,13 @@ function apply(
     }
   };
   const at = (...phases: string[]) => check(phases.includes(g.phase));
-  const score = (x: P, n: number) => {
+  const choosePlayer = (x?: P) => {
+    g.chooserId = x?.id || "";
+    g.chooser = x?.name || "";
+  };
+  const score = (x: P, n: number, exact = false) => {
     check(x && Number.isSafeInteger(n));
-    const delta = g.negative ? n : Math.max(-x.score, n);
+    const delta = exact || g.negative ? n : Math.max(-x.score, n);
     for (const y of ps)
       if (x === y || (g.teams && x.team === y.team)) y.score += delta;
     x.last = delta;
@@ -377,7 +401,10 @@ function apply(
     g.answers = {};
     g.final = false;
     g.spin = -1;
-    g.chooser = "";
+    g.buzzWindow = null;
+    g.doubleStake = 0;
+    g.doubleLimit = 0;
+    g.spinUntil = 0;
     g.stakeRound = false;
     g.gift = 0;
     g.forced = "";
@@ -395,6 +422,8 @@ function apply(
     "join",
     "recover",
     "nominate",
+    "startAwards",
+    "doubleBet",
     "buzz",
     "answer",
     "card",
@@ -402,6 +431,38 @@ function apply(
     "vote",
   ];
   check(admin || privateActions.includes(a), "Logga in igen");
+  const window = g.buzzWindow;
+  const runnerUp =
+    a === "buzz" &&
+    window &&
+    b.turn === window.turn &&
+    ["answering", "choose"].includes(g.phase) &&
+    now <= window.until &&
+    !window.second &&
+    window.first !== p?.id;
+  if (g.final)
+    check(
+      ![
+        "round",
+        "restart",
+        "select",
+        "board",
+        "adjust",
+        "team",
+        "shuffle",
+        "remove",
+        "give",
+        "grant",
+        "player",
+        "wheel",
+        "card",
+        "replace",
+        "reopen",
+        "block",
+        "hidden",
+        "qrToggle",
+      ].includes(a),
+    );
   if (
     ![
       "join",
@@ -417,7 +478,7 @@ function apply(
       "import",
     ].includes(a)
   )
-    check(g.id && b.turn === g.turn, "Spelvyn har ändrats");
+    check(g.id && (b.turn === g.turn || runnerUp), "Spelvyn har ändrats");
   if (g.phase === "finished")
     check(
       [
@@ -487,6 +548,7 @@ function apply(
       "import",
       "undo",
       "sound",
+      "startAwards",
       "draw",
       "answer",
       "vote",
@@ -800,7 +862,15 @@ function apply(
       d.g.turn = uid();
       d.g.paused = 0;
       d.g.changedAt = now;
-      if (d.g.deadline) d.g.deadline = now + d.g.seconds * 1000;
+      if (d.g.deadline)
+        d.g.deadline =
+          now +
+          (d.g.phase === "finalResult"
+            ? 8
+            : d.g.phase === "bet"
+              ? 60
+              : d.g.seconds) *
+            1000;
       d.history = d.history.filter((h) => h.id !== g.id);
       break;
     case "pause":
@@ -814,7 +884,16 @@ function apply(
       break;
     case "board":
       check(!g.final || g.phase === "awards");
-      board();
+      if (g.phase === "lobby") {
+        check(ps.length, "Lägg till minst en deltagare");
+        choosePlayer(pick(ps));
+        const category = pick([...new Set(g.board.map((x) => x.c))]);
+        g.doubleIndex = pick(
+          g.board.map((_, i) => i).filter((i) => g.board[i].c === category),
+        );
+        board();
+        g.spinUntil = now + 4500;
+      } else board();
       break;
     case "round":
       check(g.round < g.rounds);
@@ -823,6 +902,20 @@ function apply(
       break;
     case "select":
       at("board");
+      check(g.board[b.index] && !g.used.includes(g.board[b.index].id));
+      if (!g.chooserId && ps.length) choosePlayer(pick(ps));
+      if (b.index === g.doubleIndex) {
+        const owner = ps.find((x) => x.id === g.chooserId);
+        check(owner, "Ingen deltagare");
+        g.index = b.index;
+        g.winner = owner!.id;
+        g.doubleLimit = Math.max(500, owner!.score);
+        g.notice = "";
+        g.lines = [];
+        g.choices = [];
+        phase("doubleBet");
+        break;
+      }
       g.forced = g.kingLeft ? t?.id || "" : "";
       if (g.kingLeft) check(t, "Kungen väljer en deltagare först");
       check(g.board[b.index] && !g.used.includes(g.board[b.index].id));
@@ -910,7 +1003,7 @@ function apply(
       break;
     case "buzz":
     case "simulate": {
-      at("open");
+      if (!runnerUp) at("open");
       const x = a === "buzz" ? p : t;
       check(
         x &&
@@ -933,17 +1026,29 @@ function apply(
             "Rita",
             "Reaktion",
           ].includes(q.type) &&
-          now < g.deadline,
+          (runnerUp || now < g.deadline),
       );
+      if (runnerUp) {
+        check(now >= window.opened + x.delay * 1000);
+        window.second = x.id;
+        x.secondBuzz = (x.secondBuzz ?? 0) + 1;
+        break;
+      }
       if (now < g.open + x.delay * 1000) {
         check(q.type === "Reaktion");
         g.out.push(x.id);
         score(x, -100);
         break;
       }
+      g.buzzWindow = {
+        first: x.id,
+        turn: g.turn,
+        opened: g.open,
+        until: Math.min(g.deadline - 1, now + 500),
+      };
       x.buzz++;
       const elapsed = Math.round(now - g.open);
-      x.best = x.best ? Math.min(elapsed, x.best) : elapsed;
+      x.best = x.buzz > 1 ? Math.min(elapsed, x.best) : elapsed;
       x.slow = Math.max(elapsed, x.slow);
       g.answerTime = now;
       g.winner = x.id;
@@ -960,10 +1065,37 @@ function apply(
       phase("answering");
       g.deadline = now + (q?.seconds || g.seconds) * 1000;
       break;
+    case "doubleBet": {
+      at("doubleBet");
+      check(
+        admin || (p && !p.locked && p.id === g.winner),
+        "Bara den som valt frågan får satsa",
+      );
+      g.doubleStake = z.number().int().min(1).max(g.doubleLimit).parse(+s);
+      phase("doubleAnswer");
+      g.answerTime = now;
+      g.deadline = now + (q.seconds || g.seconds) * 1000;
+      g.media = q.type === "Ljud" ? "Spela" : "";
+      g.mediaCue = uid();
+      break;
+    }
     case "judge": {
-      at("answering");
+      at("answering", "doubleAnswer");
       const x = ps.find((y) => y.id === g.winner)!;
       if (g.answerTime) metric(x).times.push(Math.max(0, now - g.answerTime));
+      if (b.ok) choosePlayer(x);
+      if (g.phase === "doubleAnswer") {
+        x.stake = g.doubleStake;
+        if (b.ok) {
+          x.right++;
+          x.win = g.doubleStake;
+        } else x.wrong++;
+        score(x, b.ok ? g.doubleStake : -g.doubleStake, true);
+        if (!b.ok) x.wagerLoss = (x.wagerLoss ?? 0) + g.doubleStake;
+        phase(b.ok ? "right" : "wrong");
+        sound(b.ok ? "Rätt" : "Fel");
+        break;
+      }
       const v =
         (g.wheelBet ? 300 : g.stakeRound ? g.answers[x.id]?.bet || 0 : q.v) *
         g.bonus *
@@ -998,6 +1130,8 @@ function apply(
               ? -Math.floor(Math.max(x.score, 0) / 2)
               : -v * (g.effects[q.id] === "Bomben" ? 2 : 1),
         );
+        if (g.stakeRound || g.wheelBet)
+          x.wagerLoss = (x.wagerLoss ?? 0) + Math.max(0, -x.last);
         g.pot -= x.last;
         phase("wrong");
         sound("Fel");
@@ -1060,6 +1194,8 @@ function apply(
             ptr = g.answers[ptr]?.target;
           }
         }
+        g.betsLocked ??= [];
+        g.betsLocked.push(p.id);
         p.stake = +s;
         g.answers[p.id] = {
           bet: +s,
@@ -1103,6 +1239,10 @@ function apply(
           check(["Sant", "Falskt"].includes(s));
         if (!g.final && q.type === "Majoritet")
           check(ps.some((y) => y.name === s));
+        if (g.final) {
+          g.answersLocked ??= [];
+          g.answersLocked.push(p.id);
+        }
         if (g.open) metric(p).times.push(Math.max(0, now - g.open));
         if (q.type === "Karta" && !g.final) check(coordinates(s));
         if (q.type === "Närmast" && !g.final)
@@ -1127,6 +1267,13 @@ function apply(
       break;
     case "review": {
       at("open", "locked", "final", "vote");
+      if (g.final) {
+        check(
+          now >= g.deadline || ps.every((x) => g.answers[x.id]?.text),
+          "Alla har inte svarat",
+        );
+        g.media = "";
+      }
       const answers = Object.values(g.answers);
       if (!g.final && q.type === "Bluff" && g.phase !== "vote") {
         for (const x of answers) {
@@ -1167,6 +1314,7 @@ function apply(
     }
     case "mark":
       at("review");
+      if (g.final) check(g.answers[t.id]?.text, "Inget svar");
       g.answers[t.id].ok = !!b.ok;
       break;
     case "reveal": {
@@ -1179,6 +1327,8 @@ function apply(
             copy = g.answers[copy.target];
           if (r.target) r.ok = !!copy.ok && !copy.target;
         }
+        g.revealed = [];
+        g.winner = "";
         phase("reveal");
         break;
       }
@@ -1198,6 +1348,8 @@ function apply(
                 (g.inflation ? 2 : 1) *
                 (x.double ? 2 : 1),
             );
+            if (g.wheelBet)
+              x.wagerLoss = (x.wagerLoss ?? 0) + Math.max(0, -x.last);
             if (q.type === "Bluff" && r.text !== q.a)
               score(
                 x,
@@ -1209,30 +1361,6 @@ function apply(
       phase("solution");
       break;
     }
-    case "end":
-      check(!g.appeal, "Avgör överklagan först");
-      check(q && !g.final && !g.used.includes(q.id));
-      g.used.push(q.id);
-      record();
-      for (const x of ps) {
-        x.quiet = x.buzz === 0 ? x.right : 0;
-        x.idle = Math.max(0, g.used.length - x.buzz - x.right - x.wrong);
-        x.percentage =
-          x.wrong >= 2 ? Math.round((100 * x.wrong) / (x.right + x.wrong)) : 0;
-      }
-      g.inflation = Math.max(0, g.inflation - 1);
-      g.free = false;
-      g.wheelBet = false;
-      g.bonus = 1;
-      for (const x of ps) {
-        x.delay = g.freeze === x.id ? 999 : 0;
-        x.double = false;
-      }
-      g.freeze = "";
-      g.kingLeft = Math.max(0, g.kingLeft - 1);
-      board();
-      if (g.kingLeft) g.notice = g.king + " väljer vem som får svara";
-      if (!g.frequency || g.used.length % g.frequency) break;
     case "nominate":
       at("wheel");
       check(p && t && !g.wheelVotes[p.id]);
@@ -1261,6 +1389,31 @@ function apply(
       g.spin = -1;
       break;
     }
+    case "end":
+      check(!g.appeal, "Avgör överklagan först");
+      check(q && !g.final && !g.used.includes(q.id));
+      if (g.index === g.doubleIndex) g.doubleIndex = -1;
+      g.used.push(q.id);
+      record();
+      for (const x of ps) {
+        x.quiet = x.buzz === 0 ? x.right : 0;
+        x.idle = Math.max(0, g.used.length - x.buzz - x.right - x.wrong);
+        x.percentage =
+          x.wrong >= 2 ? Math.round((100 * x.wrong) / (x.right + x.wrong)) : 0;
+      }
+      g.inflation = Math.max(0, g.inflation - 1);
+      g.free = false;
+      g.wheelBet = false;
+      g.bonus = 1;
+      for (const x of ps) {
+        x.delay = g.freeze === x.id ? 999 : 0;
+        x.double = false;
+      }
+      g.freeze = "";
+      g.kingLeft = Math.max(0, g.kingLeft - 1);
+      board();
+      if (g.kingLeft) g.notice = g.king + " väljer vem som får svara";
+      if (!g.frequency || g.used.length % g.frequency) break;
     case "wheel": {
       at("board");
       check(ps.length);
@@ -1491,10 +1644,11 @@ function apply(
           break;
         case 13:
           at("board");
-          g.chooser = p.name;
+          choosePlayer(p);
           break;
         case 14:
           at("shown");
+          if (g.index === g.doubleIndex) g.doubleIndex = -1;
           g.used.push(q.id);
           board();
           break;
@@ -1537,6 +1691,7 @@ function apply(
       g.used = g.used.filter((x) => x !== s);
       break;
     case "restart":
+      check(g.index !== g.doubleIndex, "Dubbeln kan inte startas om");
       g.out = [];
       g.winner = "";
       g.answers = {};
@@ -1558,6 +1713,7 @@ function apply(
     case "player":
       check(t && s && s.length <= 24);
       t.name = s;
+      if (t.id === g.chooserId) choosePlayer(t);
       break;
     case "take":
       t.hand.splice(+s, 1);
@@ -1580,6 +1736,7 @@ function apply(
     case "remove":
       check(!g.final && g.winner !== t.id);
       g.players = ps.filter((x) => x !== t);
+      if (t.id === g.chooserId) choosePlayer(pick(g.players));
       break;
     case "qrToggle":
       g.showQR = !g.showQR;
@@ -1608,7 +1765,19 @@ function apply(
     case "final": {
       check(!g.final);
       const f = d.bank.find((x) => x.id === s)!;
-      check(f && ps.length);
+      at("board", "wheel");
+      check(
+        f && ps.length && eligibleFinal(f, g),
+        "Välj en fråga från en kategori utanför brädet",
+      );
+      g.requests = [];
+      g.buzzWindow = null;
+      g.betsLocked = [];
+      g.answersLocked = [];
+      g.revealed = [];
+      g.media = "";
+      g.prizes = [];
+      g.prizeIndex = 0;
       g.board.push(structuredClone(f));
       g.index = g.board.length - 1;
       g.final = true;
@@ -1616,51 +1785,80 @@ function apply(
       g.winner = "";
       g.notice = "";
       g.order = ranked.reverse().map((x) => x.id);
+      phase("finalIntro");
+      break;
+    }
+    case "startBets": {
+      at("finalIntro");
       phase("bet");
       g.deadline = now + 60000;
       break;
     }
     case "ask":
       at("bet");
+      check(
+        now >= g.deadline || ps.every((x) => g.answers[x.id]),
+        "Alla har inte satsat",
+      );
+      for (const x of ps)
+        g.answers[x.id] ??= { text: "", strategy: "Klassikern", bet: 0 };
+      g.media = q.type === "Ljud" ? "Spela" : "";
+      g.mediaCue = uid();
       phase("final");
       g.deadline = now + (q?.seconds || g.seconds) * 1000;
       break;
-    case "next": {
+    case "showGuess":
       at("reveal");
-      const next = g.order.shift();
-      const x = ps.find((y) => y.id === next)!;
-      check(x);
-      const r = g.answers[x.id];
-      g.winner = x.id;
-      if (r) {
+      check(t && g.order.includes(t.id));
+      g.winner = t.id;
+      phase("guess");
+      break;
+    case "showBet":
+      at("guess");
+      g.revealed ??= [];
+      g.revealed.push(g.winner);
+      g.order = g.order.filter((id) => id !== g.winner);
+      phase("reveal");
+      break;
+    case "finalResult": {
+      at("reveal");
+      check(!g.order.length);
+      const correct = Object.values(g.answers).filter((r) => r.ok).length;
+      for (const x of ps) {
+        const r = g.answers[x.id];
+        if (!r || r.change !== undefined) continue;
         const bonus =
-          r.strategy === "Oraklet" &&
-          r.guess ===
-            Object.values(g.answers).filter((y) => y !== r && y.ok).length
+          r.strategy === "Oraklet" && r.guess === correct - Number(!!r.ok)
             ? 500
             : 0;
-        score(
-          x,
-          bonus +
-            Math.round(
-              r.bet *
-                (r.ok ? 1 : -1) *
-                (r.strategy === "Galningen"
-                  ? 2
-                  : r.strategy === "Fegisen"
-                    ? 0.5
-                    : 1),
-            ),
-        );
+        const multiplier =
+          r.strategy === "Galningen" ? 2 : r.strategy === "Fegisen" ? 0.5 : 1;
+        score(x, bonus + Math.round(r.bet * (r.ok ? 1 : -1) * multiplier));
         r.change = x.last;
+        if (!r.ok) {
+          x.wagerLoss = (x.wagerLoss ?? 0) + Math.max(0, -x.last);
+          if (r.text) x.wrong++;
+        } else x.right++;
       }
-      g.turn = uid();
+      g.hidden = false;
+      g.winner = "";
+      g.prizes = prizes(g);
+      g.prizeIndex = 0;
+      phase("finalResult");
+      g.deadline = now + 8000;
       break;
     }
-    case "awards":
+    case "startAwards":
+      at("finalResult");
+      check(now >= g.deadline);
       phase("awards");
-      g.notice = s;
-      g.winner = t.id;
+      sound("Seger");
+      break;
+    case "nextPrize":
+      at("awards");
+      check(g.prizes?.length);
+      g.prizeIndex++;
+      phase(g.prizeIndex >= g.prizes.length ? "podium" : "awards");
       sound("Seger");
       break;
     case "finish":
@@ -1684,12 +1882,16 @@ export function view(d: DB, admin: boolean, key: string) {
       d.g.phase === "finished" && d.g.paused ? { ...d.g, paused: 0 } : d.g,
     id = d.keys[key],
     q = g.board[g.index],
-    show = ["solution", "finished"].includes(g.phase),
+    show = ["solution", "finalResult", "awards", "podium", "finished"].includes(
+      g.phase,
+    ),
     hidden = g.hidden && !admin;
   const visible = ![
     "board",
     "lobby",
     "preview",
+    "doubleBet",
+    "finalIntro",
     "bet",
     "stake",
     "idle",
@@ -1724,6 +1926,21 @@ export function view(d: DB, admin: boolean, key: string) {
       ? g
       : {
           ...g,
+          prizes: ["finished", "podium"].includes(g.phase)
+            ? (g.prizes ?? [])
+            : g.phase === "awards"
+              ? (g.prizes?.slice(0, g.prizeIndex + 1) ?? [])
+              : [],
+          buzzWindow:
+            g.buzzWindow &&
+            id &&
+            id !== g.buzzWindow.first &&
+            !g.buzzWindow.second &&
+            ["choose", "answering"].includes(g.phase)
+              ? g.buzzWindow
+              : null,
+          doubleIndex: -1,
+          doubleLimit: id === g.winner ? g.doubleLimit : 0,
           metrics: {},
           changedAt: 0,
           wheelVotes: id && g.wheelVotes[id] ? { [id]: g.wheelVotes[id] } : {},
@@ -1774,16 +1991,21 @@ export function view(d: DB, admin: boolean, key: string) {
                 ([k]) =>
                   k === id ||
                   (!g.final && show && q?.type !== "Majoritet") ||
-                  (g.phase === "reveal" && k === g.winner),
+                  (g.final &&
+                    (show ||
+                      g.revealed?.includes(k) ||
+                      (["reveal", "guess"].includes(g.phase) &&
+                        k === g.winner))),
               )
               .map(([k, r]) => [
                 k,
-                (!g.final && show) || (g.phase === "reveal" && k === g.winner)
+                show
                   ? { ...r, vote: undefined }
                   : {
                       text: r.text,
-                      bet: r.bet,
-                      strategy: r.strategy,
+                      ...(k === id || g.revealed?.includes(k)
+                        ? { bet: r.bet, strategy: r.strategy }
+                        : {}),
                       vote: r.vote,
                     },
               ]),

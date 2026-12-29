@@ -1,4 +1,4 @@
-﻿import { test, expect } from "@playwright/test";
+import { test, expect } from "@playwright/test";
 import { readFileSync } from "node:fs";
 test("Spelkväll med 15 telefoner", async ({ browser, page }) => {
   await page.goto("/");
@@ -29,6 +29,7 @@ test("Spelkväll med 15 telefoner", async ({ browser, page }) => {
   );
   await expect(tv.locator(".scores>div")).toHaveCount(15);
   await page.getByText("Starta spelet").click();
+  await expect(tv.getByText("Vem väljer första kategorin?")).toBeVisible();
   await tv.locator(".board").waitFor();
   for (const [width, height] of [
     [1920, 1080],
@@ -40,7 +41,19 @@ test("Spelkväll med 15 telefoner", async ({ browser, page }) => {
       await tv.evaluate(() => document.body.scrollWidth <= innerWidth),
     ).toBe(true);
   }
-  await page.locator(".board button").first().click();
+  // Keep the simultaneous buzzer test on an ordinary 100-point tile.
+  const board = await page.evaluate(async () =>
+    fetch("/api", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "read", role: "admin" }),
+    }).then((r) => r.json()),
+  );
+  await page
+    .locator(".board button")
+    .filter({ hasText: /^100/ })
+    .nth(board.g.doubleIndex === 0 ? 1 : 0)
+    .click();
   await expect(tv.locator("section h1")).not.toHaveText("Gör er redo!");
   await expect(page.getByText("Lås", { exact: true })).toBeVisible();
   await Promise.all(guests.map((p) => p.locator(".buzz:enabled").waitFor()));
@@ -78,7 +91,7 @@ test("Spelkväll med 15 telefoner", async ({ browser, page }) => {
   }
   await page.getByText("RÄTT", { exact: true }).click();
   await expect(tv.getByText(/Rätt!/)).toBeVisible();
-  await page.getByText("Avsluta fråga").click();
+  await page.getByText("Visa brädet").click();
   await expect(
     page.locator(".scores strong").getByText("100", { exact: true }),
   ).toHaveCount(1);
@@ -107,10 +120,17 @@ test("Alla 30 rutor med iPad-kontrollen", async ({ page }) => {
   for (let i = 0; i < 30; i++) {
     await page.locator(".board button:enabled").first().click();
 
-    await click("Test 1 buzz");
+    const stake = page.getByRole("button", { name: "Satsa", exact: true });
+    await stake.or(page.getByText("Test 1 buzz")).waitFor();
+    if (await stake.isVisible()) {
+      await page
+        .locator('input[name="points"]')
+        .fill(String(((i % 5) + 1) * 100));
+      await stake.click();
+    } else await click("Test 1 buzz");
     await click("RÄTT");
-    await click("Visa facit");
-    await click("Avsluta fråga");
+    await expect(page.getByText("Visa facit", { exact: true })).toHaveCount(0);
+    await click("Visa brädet");
     await expect(page.locator(".board button:enabled")).toHaveCount(29 - i);
   }
   await expect(page.locator(".scores strong")).toHaveText("9000");
@@ -219,7 +239,7 @@ test("Mobilens korthand, avbryt, välj spelare och använd kort", async ({
   await dialog.getByLabel("Stäng korten").click();
   const lobby = await post("read");
   await post("board", { turn: lobby.g.turn, rev: lobby.rev });
-  await page.getByText("Välj fråga på TV:n").waitFor();
+  await page.getByText(/väljer kategori/).waitFor();
   for (const [width, height] of [
     [375, 667],
     [390, 844],
@@ -333,6 +353,62 @@ test("biblioteket öppnar kategorier först och avgränsar frågorna", async ({
   await button("Ta bort Vår familj").click();
   await expect(button("Öppna Vår familj")).toHaveCount(0);
 });
+test("Dubbeln från mobilen till storbilden", async ({
+  request,
+  page,
+  browser,
+}) => {
+  const post = async (action: string, data = {}) => {
+    const response = await request.post("/api", {
+      data: { role: "admin", action, ...data },
+    });
+    expect(response.ok(), await response.text()).toBeTruthy();
+    return response.json();
+  };
+  let state = await post("login", {
+    value: readFileSync("data/spelledare.txt", "utf8"),
+  });
+  const act = async (action: string, data = {}) => {
+    state = await post(action, { turn: state.g.turn, rev: state.rev, ...data });
+  };
+  if (!["idle", "finished"].includes(state.g.phase)) await act("finish");
+  await act("new", {
+    ids: ["s0"],
+    rows: 1,
+    cols: 1,
+    rounds: 1,
+    count: 0,
+    seconds: 20,
+    classic: true,
+  });
+  await page.goto("/play");
+  await page.getByPlaceholder("Ditt namn").fill("Kim");
+  await page.getByText("Anslut till spelet").click();
+  await page.getByText("Du är med!").waitFor();
+  const tv = await browser.newPage();
+  await tv.goto("/tv");
+  await act("read");
+  await act("board");
+  await expect(tv.getByText("Kim väljer kategori")).toBeVisible({
+    timeout: 10000,
+  });
+  await act("select", { index: 0, display: true });
+  await expect(tv.getByText("Dubbeln!")).toBeVisible();
+  await expect(tv.getByText(state.g.board[0].q, { exact: true })).toHaveCount(
+    0,
+  );
+  await page.locator('input[name="points"]').fill("375");
+  await page.getByText("Satsa", { exact: true }).click();
+  await expect(tv.locator("section h1")).toHaveText(state.g.board[0].q);
+  await act("read");
+  await act("judge", { ok: false });
+  await expect(tv.locator("section h1")).toHaveText(state.g.board[0].a);
+  expect(state.g.players[0].score).toBe(-375);
+  await act("end");
+  await expect(tv.getByText("Kim väljer kategori")).toBeVisible();
+  await act("finish");
+  await tv.close();
+});
 test("media på storbild", async ({ page, browser }) => {
   const post = async (action: string, data = {}) => {
     const res = await page.request.post("/api", {
@@ -400,6 +476,7 @@ test("media på storbild", async ({ page, browser }) => {
   for (const index of [0, 1]) {
     await act("board");
     await act("select", { index, display: true });
+    if (state.g.phase === "doubleBet") await act("doubleBet", { value: "200" });
     if (!index)
       await expect
         .poll(() =>
@@ -413,16 +490,19 @@ test("media på storbild", async ({ page, browser }) => {
   const time = () =>
     clip.evaluate((el) => (el as HTMLAudioElement).currentTime);
   await expect.poll(time).toBeGreaterThan(1);
-  await expect(tv.getByText("Svara nu")).toBeVisible();
+  if (state.g.phase === "open")
+    await expect(tv.getByText("Svara nu")).toBeVisible();
   expect(await time()).toBeGreaterThan(1);
   await act("media", { value: "Paus" });
   await expect(clip).toHaveJSProperty("paused", true);
   await act("media", { value: "Spela" });
   await expect(clip).toHaveJSProperty("paused", false);
-  await act("simulate", { target: state.g.players[0].id });
-  await expect(clip).toHaveCount(0);
-  await expect(tv.getByText("Musikfråga test")).toHaveCount(0);
-  await expect(tv.getByText(/Alice svarar/)).toBeVisible();
+  if (state.g.phase === "open") {
+    await act("simulate", { target: state.g.players[0].id });
+    await expect(clip).toHaveCount(0);
+    await expect(tv.getByText("Musikfråga test")).toHaveCount(0);
+    await expect(tv.getByText(/Alice svarar/)).toBeVisible();
+  }
   await act("judge", { ok: false });
   await expect(tv.getByText(/Fel!/)).toBeVisible();
   await expect(tv.locator("section h1")).toHaveText("Svar");

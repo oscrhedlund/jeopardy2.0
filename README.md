@@ -1,4 +1,4 @@
-﻿# Kneoppardy!
+# Kneoppardy!
 
 Svensk frågesport för samma rum. Kör med Node 24 och npm 11. Datorn som visar TV-vyn kan även köra servern.
 
@@ -21,10 +21,25 @@ På den redan installerade datorn räcker `npm start` när servern är stoppad. 
 3. Öppna datorns nätverksadress med /admin på din iPad, till exempel http://192.168.50.90:3000/admin. Läs din sexsiffriga kod i `data/spelledare.txt` på datorn. Dela aldrig koden eller .env.local med deltagarna.
 4. Välj **Starta nytt spel**, **Klassiskt** och gå igenom de fyra stegen. De första sex kategorierna ger ett helt muntligt spel. Välj **Öppna lobby**.
 5. Scanna TV:ns QR-kod med varje telefon. Kontrollera att adressen under QR-koden tillhör rätt nätverk. Vid VPN eller flera nätverkskort, ange NEXT_PUBLIC_APP_URL i .env.local utan avslutande snedstreck, bygg om och starta om. Mobiladressen slutar på /play.
-6. Välj **Starta spelet** och tryck på en ruta. Svaren öppnas automatiskt när frågan visas. Du kan använda **Lås** och sedan **Öppna svar** för att öppna igen. Första giltiga tryck som servern tar emot får svarsrätt. Bedöm med **Rätt** eller **Fel** så visas facit. Tryck på **Avsluta fråga**.
+6. Välj **Starta spelet**. Hjulet lottar vem som väljer första kategorin. Tryck på rutan som deltagaren väljer. Svaren öppnas automatiskt när frågan visas. Du kan använda **Lås** och sedan **Öppna svar** för att öppna igen. Första giltiga tryck som servern tar emot får svarsrätt. Bedöm med **Rätt** eller **Fel** så visas facit. Tryck på **Visa brädet** när alla hunnit läsa. Den som svarade rätt väljer nästa kategori. Vid fel svar får den som valde frågan välja igen.
 7. Vid gemensamma svar väljer du **Bedöm svar**. Tryck på ett svar för att justera bedömningen före visning. Vid bluff väljer du först att gå till omröstning och sedan bedömning.
-8. Välj **Final** om du vill, välj en fråga och samla satsningar. Bedöm privat och avslöja en i taget. Använd **Regi → Avsluta spelet** för att spara resultatet. Tidigare spel finns under /results.
+8. Tryck på **Starta final** på spelplanen och välj en kategori utanför brädet. Välj en fråga och starta finalen. Visa kategorin innan du väljer **Starta satsning**. Spelarna låser först sin insats och sedan sitt svar i mobilen. Gröna lås visar vilka som är klara. När tiden är ute räknas en saknad insats som noll och ett tomt svar som fel.
+9. Tryck på **Stäng svar**, kontrollera bedömningen privat och tryck på **Börja avslöja**. Välj en spelare och tryck sedan på **Visa insats**. Upprepa tills alla är visade. Tryck på **Visa rätt svar** för att visa facit och räkna poängen.
+10. Efter åtta sekunder börjar prisutdelningen automatiskt. Visa **Nästa pris** tills du når **Visa prispallen**. Välj **Avsluta spelet** för att spara resultat och priser under /results. För att avsluta utan final använder du **Regi → Avsluta spelet**.
+
+## Kvällens priser
+
+Högst slutpoäng vinner. Vid lika poäng delas segern. I lagläge vinner hela laget. Övriga priser delas ut i följande ordning bland deltagare som ännu inte fått pris. Om ingen kvalificerar sig hoppas priset över. Vid lika statistik avgör slutpoäng och därefter lottning.
+
+- **Kvällens ”Nästan”** går till den som oftast tryckt som tvåa. Servern räknar det andra giltiga trycket från en annan spelare inom 500 ms efter det första, innan svarstiden för knappen löpt ut.
+- **Kvällens Gambler** går till den som förlorat mest på satsningar. Flest fel avgör vid lika förlust eller om ingen förlorat en satsning.
+- **Blixten** belönar det snabbaste giltiga förstatrycket.
+- **Comebacken** belönar den största poängökningen från en tidigare lägstanivå.
+
+I spelguiden öppnar **Visa frågor** en förhandsvisning utan att påverka valet. Under kort, specialrutor och kaoshjul finns **Så fungerar det** med regler för varje effekt.
 9. Avsluta servern med Ctrl+C i terminalen där den körs. Säkerhetskopiera hela data-mappen och .env.local privat när servern är stoppad.
+
+**Dubbeln** gömmer sig i en slumpad ruta per spel. Bara den som valde rutan svarar. Spelaren satsar i mobilen innan frågan visas. Spelledaren kan också fylla i insatsen. Minsta insats är 1 poäng och högsta insats är spelarens saldo eller 500 poäng om saldot är lägre. Rätt svar ger hela insatsen och fel svar drar av hela insatsen även om saldot blir negativt.
 
 För ett snabbt test utan telefoner väljer du **Lägg till testspelare** i lobbyn. Öppna en klassisk fråga och tryck på testspelarens buzzknapp i kontrollen.
 
@@ -81,7 +96,7 @@ Webbläsartesterna kräver Edge och den lokalt skapade koden. De använder tillf
 
 ## Begränsningar
 
-- Kontroller och spelregler är implementerade i olika omfattning. Alla kombinationer av lag, kort, specialrutor och final har inte speltestats. Vissa moment styrs muntligt, exempelvis överklagan och publikens favorit.
+- Kontroller och spelregler är implementerade i olika omfattning. Alla kombinationer av lag, kort, specialrutor och final har inte speltestats. Vissa moment styrs muntligt, exempelvis överklagan.
 - Lokal synkronisering sker med avläsning. Reaktionstestet mäter serverns mottagningstid utan individuell nätverkskompensation. Närvaromarkeringarna gäller lokal drift och bygger på anrop de senaste tolv sekunderna.
 - Det finns inga egna inspelade publikljud eller installerad bakgrundsmusik. Soundboarden använder syntetiska effekter. Kort och priser har egna symboler i en gemensam illustrationsserie. Alla efterfrågade animationer och TV-lägen är inte färdigställda.
 - Avancerad kategorimetadata, egna hjulutfall och fullständig regelkonfiguration återstår delvis. Statistik börjar registreras vid uppdateringen. Äldre resultat kan sakna tidsserier.
